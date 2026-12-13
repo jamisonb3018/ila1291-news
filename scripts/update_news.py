@@ -1,9 +1,9 @@
 """Pull the ILA Union and PhilaPort RSS feeds and write news.json.
 
-Each story gets a photo when one can be found:
-  1. an image in the feed item itself (media tags or the first real <img> in the post body)
-  2. otherwise the article page's og:image, or its first uploaded photo
-Logos and icons are skipped. Only rewrites news.json when something changes.
+Each story gets its own photo when one can be found:
+  1. an image in the feed item itself (media tags or a real <img> in the post body)
+  2. otherwise the article page's og:image, or a photo uploaded with the article
+Logos and icons are skipped, and no photo is used on two cards. Only rewrites news.json when something changes.
 """
 import html
 import json
@@ -44,37 +44,36 @@ def good(src):
     return bool(src) and src.startswith("http") and not SKIP.search(src)
 
 
-def image_from_item(it):
+def images_from_item(it):
+    found = []
     for tag in ("content", "thumbnail"):
         for m in it.iter(NS_MEDIA + tag):
-            if good(m.get("url")):
-                return m.get("url")
+            found.append(m.get("url"))
     enc = it.find("enclosure")
-    if enc is not None and (enc.get("type") or "").startswith("image") and good(enc.get("url")):
-        return enc.get("url")
+    if enc is not None and (enc.get("type") or "").startswith("image"):
+        found.append(enc.get("url"))
     body = (it.findtext(NS_CONTENT) or "") + (it.findtext("description") or "")
-    for src in IMG_SRC.findall(body):
-        src = html.unescape(src)
-        if good(src):
-            return src
-    return None
+    found += [html.unescape(s) for s in IMG_SRC.findall(body)]
+    return unique([u for u in found if good(u)])
 
 
-def image_from_page(link):
+def unique(urls):
+    out = []
+    for u in urls:
+        if u not in out:
+            out.append(u)
+    return out
+
+
+def images_from_page(link):
     try:
         page = get(link, timeout=20).decode("utf-8", "replace")
     except Exception as e:
-        print(f"  no page image for {link}: {e}", file=sys.stderr)
-        return None
-    for a, b in OG_IMAGE.findall(page):
-        src = html.unescape(a or b)
-        if good(src):
-            return src
-    for src in IMG_SRC.findall(page):
-        src = html.unescape(src)
-        if "/wp-content/uploads/" in src and good(src):
-            return src
-    return None
+        print(f"  no page images for {link}: {e}", file=sys.stderr)
+        return []
+    found = [html.unescape(a or b) for a, b in OG_IMAGE.findall(page)]
+    found += [html.unescape(s) for s in IMG_SRC.findall(page) if "/wp-content/uploads/" in s]
+    return unique([u for u in found if good(u)])
 
 
 def read_feed(source, url):
@@ -92,7 +91,8 @@ def read_feed(source, url):
             "link": link,
             "date": date.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
             "source": source,
-            "image": image_from_item(it),
+            "image": None,
+            "_feed_images": images_from_item(it),
         })
     return items
 
@@ -121,9 +121,21 @@ def main():
         print("Too few stories; keeping the existing news.json")
         return
 
+    # Give each story its own photo. Oldest first, so a photo stays with the story
+    # it was originally posted with; a later story that reuses it gets its next
+    # photo, or no photo (the site then shows a plain panel).
+    used = set()
+    for n in sorted(news, key=lambda n: n["date"]):
+        choices = n.pop("_feed_images")
+        if known_images.get(n["link"]):
+            choices = [known_images[n["link"]]] + choices
+        pick = next((u for u in choices if u not in used), None)
+        if not pick:
+            pick = next((u for u in images_from_page(n["link"]) if u not in used), None)
+        n["image"] = pick
+        if pick:
+            used.add(pick)
     for n in news:
-        if not n["image"]:
-            n["image"] = known_images.get(n["link"]) or image_from_page(n["link"])
         print(f"{n['source']}: {n['title'][:60]} -> {n['image'] or 'no image'}")
 
     if old == news:
