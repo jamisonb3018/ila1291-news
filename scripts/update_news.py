@@ -25,7 +25,7 @@ UA = {"User-Agent": "Mozilla/5.0 (compatible; ila1291-news/1.1)"}
 
 NS_CONTENT = "{http://purl.org/rss/1.0/modules/content/}encoded"
 NS_MEDIA = "{http://search.yahoo.com/mrss/}"
-SKIP = re.compile(r"logo|icon|avatar|emoji|gravatar|badge|\.svg|-\d{2,3}x\d{2}\.", re.I)
+SKIP = re.compile(r"logo|icon|avatar|emoji|gravatar|badge|brochure|banner-ad|\.svg", re.I)
 IMG_SRC = re.compile(r"<img[^>]+?src=[\"']([^\"']+)[\"']", re.I)
 OG_IMAGE = re.compile(
     r"<meta[^>]+(?:property|name)=[\"'](?:og:image|twitter:image)[\"'][^>]*content=[\"']([^\"']+)"
@@ -40,8 +40,16 @@ def get(url, timeout=30):
         return r.read()
 
 
+SIZE = re.compile(r"-(\d+)x(\d+)\.\w+$")
+
+
 def good(src):
-    return bool(src) and src.startswith("http") and not SKIP.search(src)
+    if not src or not src.startswith("http") or SKIP.search(src):
+        return False
+    m = SIZE.search(src.split("?")[0])
+    if m and int(m.group(1)) < 400 and int(m.group(2)) < 400:
+        return False  # thumbnails (sidebar ads, brochures, logos)
+    return True
 
 
 def images_from_item(it):
@@ -127,7 +135,7 @@ def main():
     used = set()
     for n in sorted(news, key=lambda n: n["date"]):
         choices = n.pop("_feed_images")
-        if known_images.get(n["link"]):
+        if good(known_images.get(n["link"])):
             choices = [known_images[n["link"]]] + choices
         pick = next((u for u in choices if u not in used), None)
         if not pick:
